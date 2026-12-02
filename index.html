@@ -9,13 +9,11 @@
    Paste your project's web config below (Firebase console > Project settings > Your apps > SDK setup and configuration > Config).
    Leave the PASTE values in place to run the offline demo with simulated students. */
 window.PNQ_FIREBASE = {
-   apiKey: "AIzaSyCryS1yxdFo46w4VAPbx2MPmBm1Q6qpp-w",
-   authDomain: "ce330-pnq.firebaseapp.com",
-   databaseURL: "https://ce330-pnq-default-rtdb.firebaseio.com",
-   projectId: "ce330-pnq",
-   storageBucket: "ce330-pnq.firebasestorage.app",
-   messagingSenderId: "187474625737",
-   appId: "1:187474625737:web:e199a7920ac6262fec3918"
+  apiKey: "PASTE_API_KEY",
+  authDomain: "PASTE.firebaseapp.com",
+  databaseURL: "https://PASTE-default-rtdb.firebaseio.com",
+  projectId: "PASTE",
+  appId: "PASTE"
 };
 </script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -198,7 +196,7 @@ function localNet() {
     onJoin(cb) { on(m => { if (m.to === "host" && m.kind === "join") cb(m.pid, !!m.me); }); },
     sendName(pid, name) { send({ to: pid, kind: "welcome", name }); },
     onAnswers(qk, cb) { ansKey = qk; ansCb = cb; },
-    async exists() { return true; },
+    async exists() { return { ok: true, exists: true }; },
     async join(pin, pid, me) { send({ to: "host", kind: "join", pid, me }); },
     onName(pid, cb) { on(m => { if (m.to === pid && m.kind === "welcome") cb(m.name); }); },
     onState(cb) { on(m => { if (m.to === "players" && m.kind === "state") cb(m.s); }); },
@@ -231,7 +229,15 @@ async function firebaseNet(cfg) {
     onJoin(cb) { D.onChildAdded(g("joins"), s => cb(s.key, false)); },
     sendName(p, name) { return D.set(g("names/" + p), name).catch(e => console.error("name", e)); },
     onAnswers(qk, cb) { if (ansOff) ansOff(); ansOff = D.onChildAdded(g("answers/" + qk), s => { const v = s.val() || {}; cb(s.key, { a: v.a, at: v.at }); }); },
-    async exists(c) { try { return (await D.get(D.ref(db, "games/" + c + "/host"))).exists(); } catch (e) { return false; } },
+    exists(c) {
+      // onValue (not get) waits for the connection to open instead of failing with "client is offline"
+      return new Promise(res => {
+        let off = null, done = false;
+        const fin = v => { if (done) return; done = true; clearTimeout(tm); setTimeout(() => off && off(), 0); res(v); };
+        const tm = setTimeout(() => fin({ ok: false, code: "timeout" }), 12000);
+        off = D.onValue(D.ref(db, "games/" + c + "/host"), s => fin({ ok: true, exists: s.exists() }), e => fin({ ok: false, code: e.code || e.message }));
+      });
+    },
     async join(c) { pin = c; await D.set(g("joins/" + uid), D.serverTimestamp()); },
     onName(p, cb) { D.onValue(g("names/" + uid), s => { if (s.exists()) cb(s.val()); }); },
     onState(cb) { D.onValue(g("state"), s => { if (s.exists()) cb(s.val()); }); },
@@ -621,12 +627,16 @@ function Player(root) {
   async function join(pin) {
     if (P.busy) return; P.busy = true; P.err = ""; render();
     try {
-      if (LIVE && !(await net.exists(pin))) { P.err = "No game found with PIN " + pin + ". Check the projector."; P.busy = false; render(); return; }
+      if (LIVE) {
+        const r = await net.exists(pin);
+        if (!r.ok) { P.err = "Couldn't reach the game server (" + r.code + "). Check your connection and tap Join again."; console.error("PIN check", r); P.busy = false; render(); return; }
+        if (!r.exists) { P.err = "No game found with PIN " + pin + ". Check the projector."; P.busy = false; render(); return; }
+      }
       await net.join(pin, pid, !isPlayerOnly);
       net.onName(pid, n => { P.name = n; render(); });
       net.onState(onState);
       P.joined = true; store("pnq-last-pin", pin); try { localStorage.setItem("pnq-rejoin", JSON.stringify({ pin, at: Date.now() })); } catch (e) {}
-    } catch (e) { P.err = "Couldn't join. Check your connection and try again."; console.error(e); }
+    } catch (e) { P.err = "Couldn't join (" + (e.code || e.message) + "). Tap Join to try again."; console.error(e); }
     P.busy = false; render();
   }
   net.onConn(c => { P.off = !c; const b = root.querySelector(".offline"); if (b) b.hidden = c; else render(); });
@@ -649,7 +659,7 @@ function Player(root) {
   function draw() {
     const s = P.s;
     if (!P.joined) {
-      root.innerHTML = `<div class="center"><h2>PnQ Checkpoint</h2><p class="note">CE 330 review game</p>
+      root.innerHTML = `<div class="center"><h2>PnQ Checkpoint</h2><p class="note">CE 330 review game · build 2026-12-02</p>
         ${LIVE ? `<label class="pinlab" for="pinIn">Game PIN</label><input id="pinIn" class="pinin" inputmode="numeric" pattern="[0-9]*" maxlength="4" autocomplete="off" value="${esc(PIN_IN_URL || recall("pnq-last-pin") || "")}">` : ""}
         <button class="go" data-join${P.busy ? " disabled" : ""}>${P.busy ? "Joining…" : "Join game"}</button><p class="err" role="alert"></p></div>`;
       root.querySelector(".err").textContent = P.err;
